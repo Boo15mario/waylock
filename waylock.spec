@@ -1,6 +1,6 @@
 Name:           waylock
 Version:        0.1.0
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        Accessible ext-session-lock session locker for Wayland
 
 License:        MIT
@@ -53,6 +53,14 @@ install -p -m 0755 waylock.py %{buildroot}%{_bindir}/waylock
 %{_bindir}/waylock
 
 %changelog
+* Fri Dec 18 2026 Alek Don Balaberda <alek@boo15mario.com> - 0.1.0-2
+- Fix Hermes review findings: allow only one PAM authentication
+  transaction at a time (in-flight guard, submissions disabled
+  until it completes, thread-creation failure handled), and make
+  each monitor's entry/Unlock button submit that entry's own
+  password, clearing the password from all entries after any
+  submission.
+
 * Fri Dec 18 2026 Alek Don Balaberda <alek@boo15mario.com> - 0.1.0-1
 - Initial package of Waylock 0.1.0 for the Access OS COPR: the
   VM-tested ext-session-lock locker (Orca-readable password

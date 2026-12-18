@@ -222,7 +222,12 @@ class Locker:
         self.instance = SessionLock.Instance.new()
         self.windows = []
         self.entries = []
+        self.buttons = []
         self.status_labels = []
+        # Hermes finding #13: only one PAM transaction may be in
+        # flight at a time. While True, submissions are ignored and
+        # the entries/buttons are insensitive.
+        self.auth_in_flight = False
         self.instance.connect("locked", self._on_locked)
         self.instance.connect("unlocked", self._on_unlocked)
         self.instance.connect("failed", self._on_failed)
@@ -261,7 +266,10 @@ class Locker:
                 [Gtk.AccessibleProperty.LABEL], ["Password"])
         except Exception:
             pass
-        entry.connect("activate", self._on_activate)
+        # Hermes finding #14: this entry's activate signal submits
+        # THIS entry, not entries[0].
+        entry.connect("activate",
+                      lambda _w, e=entry: self._on_activate(e))
         box.append(entry)
         self.entries.append(entry)
 
@@ -271,8 +279,12 @@ class Locker:
         self.status_labels.append(status)
 
         button = Gtk.Button(label="Unlock")
-        button.connect("clicked", self._on_activate)
+        # Hermes finding #14: this button submits the entry on its
+        # own monitor, not entries[0].
+        button.connect("clicked",
+                       lambda _b, e=entry: self._on_activate(e))
         box.append(button)
+        self.buttons.append(button)
 
         win.set_child(box)
 
@@ -321,17 +333,48 @@ class Locker:
         GLib.idle_add(self._quit, 2)
 
     # -- authentication ----------------------------------------------
-    def _on_activate(self, _widget):
-        entry = self.entries[0] if self.entries else None
-        if entry is None:
+    def _set_auth_sensitive(self, sensitive):
+        for widget in list(self.entries) + list(self.buttons):
+            try:
+                widget.set_sensitive(sensitive)
+            except Exception:
+                pass
+
+    def _clear_all_entries(self):
+        # Hermes finding #14: after any submission, no monitor's
+        # entry may retain a typed password.
+        for entry in self.entries:
+            entry.set_text("")
+
+    def _on_activate(self, entry):
+        # Hermes findings #13/#14: `entry` is the entry that was
+        # activated (its own monitor's), and only one PAM transaction
+        # may run at a time — extra activations while one is in
+        # flight are ignored.
+        if entry is None or self.auth_in_flight:
             return
         password = entry.get_text()
-        entry.set_text("")
+        self._clear_all_entries()
+        self.auth_in_flight = True
+        self._set_auth_sensitive(False)
         for label in self.status_labels:
             label.set_text("Checking…")
-        threading.Thread(
-            target=self._auth_worker, args=(password,),
-            daemon=True).start()
+        try:
+            threading.Thread(
+                target=self._auth_worker, args=(password,),
+                daemon=True).start()
+        except Exception as e:
+            # Thread creation failed: no worker will ever call
+            # _auth_done, so clear the in-flight flag here or the
+            # locker would be permanently unsubmittable.
+            print("waylock: could not start PAM worker: %r" % e,
+                  file=sys.stderr)
+            self.auth_in_flight = False
+            self._set_auth_sensitive(True)
+            for label in self.status_labels:
+                label.set_text(
+                    "Authentication unavailable — try again")
+            speak("Authentication unavailable. Try again.")
 
     def _auth_worker(self, password):
         try:
@@ -342,6 +385,10 @@ class Locker:
         GLib.idle_add(self._auth_done, ok)
 
     def _auth_done(self, ok):
+        # Completion path (success and failure alike): the
+        # transaction is over, so submissions are accepted again.
+        self.auth_in_flight = False
+        self._set_auth_sensitive(True)
         if ok:
             print("waylock: AUTH OK", flush=True)
             speak("Unlocked.")
